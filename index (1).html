@@ -11,10 +11,13 @@ h1{font-size:22px;margin:4px}
 .b{background:radial-gradient(circle,#666 0 22%,#222 23% 55%,#000 100%);border:2px solid #999}
 button{font-size:16px;padding:10px 18px;margin:4px;border:0;border-radius:8px;background:#d9a521;color:#111}
 #ad{margin:12px auto;max-width:600px;border:1px dashed #789;padding:14px;color:#9ab;font-size:13px}
+#chat{max-width:600px;margin:10px auto}#log{height:110px;overflow-y:auto;background:#0d1a13;border-radius:8px;padding:8px;text-align:left;overflow-wrap:anywhere}
+#form{display:flex;gap:6px;margin-top:6px}#msg{flex:1;min-width:0;font-size:16px;border-radius:8px;border:0;padding:10px}#form button{margin:0}
 </style></head><body>
 <h1>Agu Sure Draft</h1><div id="status">Play draft with a friend anywhere.</div>
 <div id="board"></div>
 <div><button id="new">New game</button><button id="share" hidden>Invite friend</button><button id="resign" hidden>Resign</button><button id="again" hidden>Rematch</button></div>
+<div id="chat" hidden><div id="log"></div><form id="form"><input id="msg" maxlength="200" placeholder="Message your friend" autocomplete="off"><button>Send</button></form></div>
 <div id="ad">Advert space</div>
 <script>
 const $ = id => document.getElementById(id);
@@ -23,12 +26,32 @@ const room = new URLSearchParams(location.search).get('room');
 let state, picked = null, steps = [];
 let stream;
 // Reopening the stream makes the server send the latest board again.
+function showChat() {
+  $('chat').hidden = !state.you || !state.ready;
+  $('log').replaceChildren(...state.chat.map(m => {
+    const line = document.createElement('div');
+    line.textContent = (m.by===state.you ? 'You: ' : 'Friend: ') + m.text;
+    return line;
+  }));
+  $('log').scrollTop = $('log').scrollHeight;
+}
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const text = $('msg').value.trim();
+  if (!text) return;
+  $('msg').value = '';
+  const j = await post('/act', {type:'chat', text});
+  if (j.error) $('msg').value = text;
+};
 function connect() {
   if (stream) stream.close();
   stream = new EventSource('/events?room='+room+'&token='+token);
   stream.onmessage = e => {
     const next = JSON.parse(e.data), same = state && JSON.stringify(state)===JSON.stringify(next);
-    if (!same) { state = next; picked=null; steps=[]; draw(); }
+    if (!same) {
+      if (!state || state.turn!==next.turn || String(state.board)!==String(next.board)) { picked=null; steps=[]; }
+      state = next; draw(); showChat();
+    }
   };
   stream.onerror = () => { if (stream.readyState===2) $('status').textContent = 'This game has ended on the server. Start a new game.'; };
 }
@@ -76,7 +99,7 @@ draw();
 if (room) post('/join').then(j => { if (j.error) return;
   connect();
   // Phones drop connections silently, so check again while waiting and on return to the page.
-  setInterval(() => { if (!document.hidden && state && state.turn!==state.you) connect(); }, 8000);
+  setInterval(() => { if (!document.hidden && state) connect(); }, 8000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) connect(); });
 });
 </script></body></html>
