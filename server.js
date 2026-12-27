@@ -1,11 +1,12 @@
 const http = require('http'), fs = require('fs'), path = require('path'), crypto = require('crypto');
 const G = require('./game');
+const accounts = require('./accounts');
 const rooms = new Map();
 const page = () => fs.readFileSync(path.join(__dirname,'index.html'));
 const id = n => crypto.randomBytes(n).toString('hex');
 
 function fresh(room) {
-  Object.assign(room, {board:G.newBoard(), turn:'w', winner:null, quiet:0, last:null});
+  Object.assign(room, {board:G.newBoard(), turn:'w', winner:null, quiet:0, last:null, recorded:false});
 }
 const online = (room, token) => [...room.clients].some(c => c.token===token);
 const challenger = room => (room.queue||[]).find(t => online(room, t));
@@ -29,11 +30,19 @@ function settle(room) {
 function view(room, token) {
   const you = room.seats.w===token ? 'w' : room.seats.b===token ? 'b' : null;
   const them = you && room.seats[you==='w' ? 'b' : 'w'];
-  return {voice: you ? {me:room.voice?.[token]||null, them:room.voice?.[them]||null} : null, line:(room.queue||[]).indexOf(token)+1, waiting:(room.queue||[]).filter(t => online(room,t)).length, next:!!room.timer, chat:room.chat||[], board:room.board, turn:room.turn, winner:room.winner, last:room.last, you,
+  return {names:{w:accounts.names.get(room.seats.w)||null, b:accounts.names.get(room.seats.b)||null}, voice: you ? {me:room.voice?.[token]||null, them:room.voice?.[them]||null} : null, line:(room.queue||[]).indexOf(token)+1, waiting:(room.queue||[]).filter(t => online(room,t)).length, next:!!room.timer, chat:room.chat||[], board:room.board, turn:room.turn, winner:room.winner, last:room.last, you,
     ready: !!(room.seats.w && room.seats.b),
     moves: you===room.turn && !room.winner && room.seats.b ? G.legalMoves(room.board, room.turn) : []};
 }
-const push = room => (settle(room), room.clients).forEach(c => c.res.write(`data: ${JSON.stringify(view(room,c.token))}\n\n`));
+function score(room) {
+  if (room.recorded || !room.winner || room.winner==='draw') return;
+  room.recorded = true;
+  const lost = room.winner==='w' ? 'b' : 'w';
+  accounts.record(room.seats[room.winner], room.seats[lost])
+    .then(() => room.clients.forEach(c => c.res.write('event: score\ndata: 1\n\n')))
+    .catch(e => console.error('Score not saved:', e.message));
+}
+const push = room => (score(room), settle(room), room.clients).forEach(c => c.res.write(`data: ${JSON.stringify(view(room,c.token))}\n\n`));
 const reply = (res, code, obj) => { res.writeHead(code, {'Content-Type':'application/json'}); res.end(JSON.stringify(obj)); };
 
 function act(room, token, a) {
@@ -84,6 +93,12 @@ const server = http.createServer((req,res) => {
   req.on('end', () => {
     let a; try { a = JSON.parse(body); } catch { return reply(res, 400, {error:'Bad request'}); }
     if (!a || typeof a.token!=='string' || !a.token) return reply(res, 400, {error:'Bad request'});
+    if (['/signup','/login','/logout','/me'].includes(url.pathname)) {
+      return void accounts.handle(url.pathname, a).then(out => {
+        reply(res, out.error ? 400 : 200, out);
+        rooms.forEach(r => { if (Object.values(r.seats).includes(a.token)) push(r); });
+      }).catch(e => { console.error(e.message); reply(res, 503, {error:'Accounts are unavailable. Try again'}); });
+    }
     if (url.pathname==='/new') {
       if (rooms.size>=5000) return reply(res, 503, {error:'Server full'});
       const code = id(4), room = {seats:{w:a.token,b:null}, clients:new Set(), seen:Date.now()};

@@ -11,8 +11,11 @@ button{font-size:16px;padding:10px 18px;margin:4px;border:0;border-radius:8px;ba
 #ad{margin:12px auto;max-width:600px;border:1px dashed #789;padding:14px;color:#9ab;font-size:13px}
 #chat{max-width:600px;margin:10px auto}#log{height:110px;overflow-y:auto;background:#0d1a13;border-radius:8px;padding:8px;text-align:left;overflow-wrap:anywhere}
 #form{display:flex;gap:6px;margin-top:6px}#msg{flex:1;min-width:0;font-size:16px;border-radius:8px;border:0;padding:10px}#form button{margin:0}
+#auth input{font-size:16px;border-radius:8px;border:0;padding:10px;width:130px;margin:3px}#authnote{color:#ffd54a}
 </style></head><body>
 <h1>Agu Sure Draft</h1><div id="status">Play draft with a friend anywhere.</div>
+<div id="account"><form id="auth"><input id="uname" maxlength="15" placeholder="Name" autocomplete="username"><input id="upass" type="password" maxlength="100" placeholder="Password" autocomplete="current-password"><button>Log in</button><button type="button" id="signup">Create account</button></form>
+<div id="me" hidden><span id="stats"></span> <button id="logout">Log out</button></div><div id="authnote"></div></div>
 <div id="board"></div>
 <div><button id="new">New game</button><button id="share" hidden>Invite friend</button><button id="resign" hidden>Resign</button><button id="again" hidden>Rematch</button></div>
 <div><button id="mic" hidden>🎤 Turn on voice</button><div id="voicenote"></div><audio id="sound" autoplay></audio></div>
@@ -29,7 +32,7 @@ function showChat() {
   $('chat').hidden = !state.you || !state.ready;
   $('log').replaceChildren(...state.chat.map(m => {
     const line = document.createElement('div');
-    line.textContent = (m.by===state.you ? 'You: ' : 'Friend: ') + m.text;
+    line.textContent = (m.by===state.you ? 'You' : state.names[m.by] || 'Friend') + ': ' + m.text;
     return line;
   }));
   $('log').scrollTop = $('log').scrollHeight;
@@ -103,8 +106,21 @@ function connect() {
       state = next; draw(); showChat(); voice();
     }
   };
+  stream.addEventListener('score', () => account('/me'));
   stream.onerror = () => { if (stream.readyState===2) $('status').textContent = 'This game has ended on the server. Start a new game.'; };
 }
+function showPlayer(p) {
+  $('auth').hidden = !!p; $('me').hidden = !p;
+  if (p) $('stats').textContent = p.name+' · 🪙 '+p.coins+' · Won '+p.wins+' · Lost '+p.losses;
+}
+const account = (url, data={}) => fetch(url, {method:'POST', body:JSON.stringify({token, ...data})}).then(r => r.json())
+  .then(j => { $('authnote').textContent = j.error || ''; if (!j.error) showPlayer(j.player); })
+  .catch(() => $('authnote').textContent = 'Network problem. Try again.');
+const signIn = url => account(url, {name:$('uname').value, password:$('upass').value}).then(() => $('upass').value = '');
+$('auth').onsubmit = e => { e.preventDefault(); signIn('/login'); };
+$('signup').onclick = () => signIn('/signup');
+$('logout').onclick = () => account('/logout');
+const loaded = account('/me');
 const post = (url, data={}) => fetch(url, {method:'POST', body:JSON.stringify({token, room, ...data})}).then(r => r.json())
   .then(j => { if (j.error) { $('status').textContent = j.error; if (url==='/act') { state = null; connect(); } } return j; })
   .catch(() => { $('status').textContent = 'Network problem. Reconnecting...'; if (url==='/act') { state = null; connect(); } return {error:'network'}; });
@@ -136,11 +152,11 @@ function draw() {
     b.appendChild(s);
   }
   if (!state) return;
-  const name = {w:'Red', b:'Black'};
+  const name = {w:state.names.w || 'Red', b:state.names.b || 'Black'};
   $('status').textContent = state.winner ? (state.winner==='draw' ? 'Draw' : name[state.winner]+' wins!')
     : !state.ready ? 'Waiting for your friend. Tap "Invite friend".'
     : !state.you ? 'Watching: '+name[state.turn]+' to move'
-    : state.turn===state.you ? (state.moves.some(m => m.taken.length) ? 'You must capture! Tap your seed, then each green square' : 'Your turn ('+name[state.you]+')') : "Friend's turn";
+    : state.turn!==state.you ? name[state.turn]+"'s turn" : state.turn===state.you ? (state.moves.some(m => m.taken.length) ? 'You must capture! Tap your seed, then each green square' : 'Your turn ('+name[state.you]+')') : "Friend's turn";
   const end = state.winner==='draw' ? 'Draw' : name[state.winner]+' wins!';
   if (state.winner && state.next) $('status').textContent = end+' Next game starts in a few seconds.';
   else if (!state.you && state.line) $('status').textContent = (state.winner ? end : 'Watching: '+name[state.turn]+' to move')+'. You are number '+state.line+' in line.';
@@ -150,7 +166,7 @@ function draw() {
   $('again').hidden = !state.you || !state.winner || state.next;
 }
 draw();
-if (room) post('/join').then(j => { if (j.error) return;
+if (room) loaded.then(() => post('/join')).then(j => { if (j.error) return;
   connect();
   // Phones drop connections silently, so check again while waiting and on return to the page.
   setInterval(() => { if (!document.hidden && state) connect(); }, 8000);
