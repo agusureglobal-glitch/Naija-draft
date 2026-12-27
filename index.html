@@ -1,0 +1,64 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Naija Draft</title>
+<style>
+body{margin:0;font-family:system-ui,sans-serif;background:#14261d;color:#fff;text-align:center;padding:12px}
+h1{font-size:22px;margin:4px}
+#board{display:grid;grid-template-columns:repeat(10,1fr);width:min(100%,70vh,600px);margin:10px auto;aspect-ratio:1}
+.s{background:#ead9b5;position:relative;aspect-ratio:1}.s.d{background:#7a4f2e}
+.s.sel{background:#d9a521}.s.go{background:#3f8f4f}.s.last{box-shadow:inset 0 0 0 2px #ffd54a}
+.p{position:absolute;inset:12%;border-radius:50%;box-shadow:0 2px 3px #0008;display:flex;align-items:center;justify-content:center;font-size:min(4vw,24px);color:#d9a521}
+.w{background:#fafafa}.b{background:#181818}
+button{font-size:16px;padding:10px 18px;margin:4px;border:0;border-radius:8px;background:#d9a521;color:#111}
+#ad{margin:12px auto;max-width:600px;border:1px dashed #789;padding:14px;color:#9ab;font-size:13px}
+</style></head><body>
+<h1>Naija Draft</h1><div id="status">Play draft with a friend anywhere.</div>
+<div id="board"></div>
+<div><button id="new">New game</button><button id="share" hidden>Invite friend</button><button id="resign" hidden>Resign</button><button id="again" hidden>Rematch</button></div>
+<div id="ad">Advert space</div>
+<script>
+const $ = id => document.getElementById(id);
+let token; try { token = localStorage.token || (localStorage.token = Math.random().toString(36).slice(2)+Date.now()); } catch { token = Math.random().toString(36).slice(2)+Date.now(); }
+const room = new URLSearchParams(location.search).get('room');
+let state, picked = null, steps = [];
+const post = (url, data={}) => fetch(url, {method:'POST', body:JSON.stringify({token, room, ...data})}).then(r => r.json()).then(j => { if (j.error) $('status').textContent = j.error; return j; });
+$('new').onclick = async () => { const j = await post('/new'); if (j.room) location.search = '?room='+j.room; };
+$('share').onclick = () => navigator.share ? navigator.share({url:location.href, text:'Play draft with me'}).catch(()=>{}) : navigator.clipboard.writeText(location.href).then(() => $('share').textContent = 'Link copied');
+$('resign').onclick = () => confirm('Resign this game?') && post('/act', {type:'resign'});
+$('again').onclick = () => post('/act', {type:'rematch'});
+const matching = () => state.moves.filter(m => m.from===picked && steps.every((s,i) => m.path[i]===s));
+function tap(i) {
+  if (picked!==null && matching().some(m => m.path[steps.length]===i)) {
+    steps.push(i);
+    const done = matching().find(m => m.path.length===steps.length);
+    if (done) { post('/act', {type:'move', from:picked, path:done.path}); picked=null; steps=[]; state.moves=[]; }
+  } else { picked = state.moves.some(m => m.from===i) ? i : null; steps = []; }
+  draw();
+}
+function draw() {
+  const b = $('board'); b.innerHTML = '';
+  const next = picked===null ? [] : matching().map(m => m.path[steps.length]);
+  for (let k=0; k<100; k++) {
+    const i = state && state.you==='b' ? 99-k : k, r = i/10|0, c = i%10;
+    const s = document.createElement('div'); s.className = 's' + ((r+c)%2 ? '' : ' d');
+    if (i===picked || steps.includes(i)) s.classList.add('sel');
+    if (next.includes(i)) s.classList.add('go');
+    if (state && state.last && (state.last.from===i || state.last.path.at(-1)===i)) s.classList.add('last');
+    const p = state && state.board[i];
+    if (p) { const d = document.createElement('div'); d.className = 'p '+p.toLowerCase(); d.textContent = p===p.toUpperCase() ? '♛' : ''; s.appendChild(d); }
+    if (state) s.onclick = () => tap(i);
+    b.appendChild(s);
+  }
+  if (!state) return;
+  const name = {w:'White', b:'Black'};
+  $('status').textContent = state.winner ? (state.winner==='draw' ? 'Draw' : name[state.winner]+' wins!')
+    : !state.ready ? 'Waiting for your friend. Tap "Invite friend".'
+    : !state.you ? 'Watching: '+name[state.turn]+' to move'
+    : state.turn===state.you ? 'Your turn ('+name[state.you]+')' : "Friend's turn";
+  $('share').hidden = false;
+  $('resign').hidden = !state.you || !state.ready || !!state.winner;
+  $('again').hidden = !state.you || !state.winner;
+}
+draw();
+if (room) post('/join').then(j => { if (j.error) return;
+  new EventSource('/events?room='+room+'&token='+token).onmessage = e => { state = JSON.parse(e.data); picked=null; steps=[]; draw(); };
+});
+</script></body></html>
