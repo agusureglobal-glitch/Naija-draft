@@ -7,13 +7,32 @@ const id = n => crypto.randomBytes(n).toString('hex');
 function fresh(room) {
   Object.assign(room, {board:G.newBoard(), turn:'w', winner:null, quiet:0, last:null});
 }
+const online = (room, token) => [...room.clients].some(c => c.token===token);
+const challenger = room => (room.queue||[]).find(t => online(room, t));
+// Winner stays on: the loser goes to the back of the line. A draw is a rematch.
+function nextGame(room) {
+  room.timer = null;
+  if (!room.winner) return;
+  if (room.winner==='draw') { const {w,b} = room.seats; room.seats = {w:b, b:w}; }
+  else {
+    const t = challenger(room), out = room.winner==='w' ? 'b' : 'w';
+    if (!t) return push(room);
+    room.queue = [...room.queue.filter(x => x!==t), room.seats[out]];
+    room.seats[out] = t; room.chat = [];
+  }
+  fresh(room); push(room);
+}
+function settle(room) {
+  if (room.winner && !room.timer && (room.winner==='draw' || challenger(room))) room.timer = setTimeout(nextGame, 8000, room);
+}
+
 function view(room, token) {
   const you = room.seats.w===token ? 'w' : room.seats.b===token ? 'b' : null;
-  return {chat:room.chat||[], board:room.board, turn:room.turn, winner:room.winner, last:room.last, you,
+  return {line:(room.queue||[]).indexOf(token)+1, waiting:(room.queue||[]).filter(t => online(room,t)).length, next:!!room.timer, chat:room.chat||[], board:room.board, turn:room.turn, winner:room.winner, last:room.last, you,
     ready: !!(room.seats.w && room.seats.b),
     moves: you===room.turn && !room.winner && room.seats.b ? G.legalMoves(room.board, room.turn) : []};
 }
-const push = room => room.clients.forEach(c => c.res.write(`data: ${JSON.stringify(view(room,c.token))}\n\n`));
+const push = room => (settle(room), room.clients).forEach(c => c.res.write(`data: ${JSON.stringify(view(room,c.token))}\n\n`));
 const reply = (res, code, obj) => { res.writeHead(code, {'Content-Type':'application/json'}); res.end(JSON.stringify(obj)); };
 
 function act(room, token, a) {
@@ -24,7 +43,8 @@ function act(room, token, a) {
     if (text) room.chat = [...(room.chat||[]), {by:you, text}].slice(-30);
     return;
   }
-  if (a.type==='rematch' && room.winner) { const {w,b} = room.seats; room.seats = {w:b, b:w}; fresh(room); return; }
+  if (a.type==='rematch' && room.winner) {
+    if (room.timer) return 'The next game is about to start'; const {w,b} = room.seats; room.seats = {w:b, b:w}; fresh(room); return; }
   if (room.winner || !room.seats.b) return 'Game not active';
   if (a.type==='resign') { room.winner = you==='w' ? 'b' : 'w'; return; }
   if (a.type!=='move' || you!==room.turn) return 'Not your turn';
@@ -47,7 +67,7 @@ const server = http.createServer((req,res) => {
     if (!room) return reply(res, 404, {error:'No such game'});
     res.writeHead(200, {'Content-Type':'text/event-stream','Cache-Control':'no-cache','X-Accel-Buffering':'no'});
     const client = {res, token}; room.clients.add(client); room.seen = Date.now();
-    res.write(`data: ${JSON.stringify(view(room,token))}\n\n`);
+    push(room);
     const beat = setInterval(() => res.write(': ping\n\n'), 20000);
     return req.on('close', () => { clearInterval(beat); room.clients.delete(client); });
   }
@@ -67,6 +87,7 @@ const server = http.createServer((req,res) => {
     room.seen = Date.now();
     if (url.pathname==='/join') {
       if (!room.seats.b && room.seats.w!==a.token) room.seats.b = a.token;
+      else if (room.seats.b && ![room.seats.w, room.seats.b].includes(a.token) && !(room.queue||[]).includes(a.token) && (room.queue||[]).length<50) room.queue = [...(room.queue||[]), a.token];
       push(room); return reply(res, 200, {});
     }
     const error = act(room, a.token, a);
@@ -74,5 +95,14 @@ const server = http.createServer((req,res) => {
     push(room); reply(res, 200, {});
   });
 });
+// If a player is gone for 2 minutes while others wait, the game goes to the opponent.
+setInterval(() => rooms.forEach(room => {
+  if (room.winner || !room.seats.b || !challenger(room)) return void (room.gone = {});
+  for (const s of ['w','b']) {
+    const t = room.seats[s];
+    if (online(room, t)) delete room.gone?.[t];
+    else if (Date.now() - ((room.gone ||= {})[t] ||= Date.now()) > 120000) { room.winner = s==='w' ? 'b' : 'w'; room.gone = {}; push(room); break; }
+  }
+}), 10000).unref();
 setInterval(() => rooms.forEach((r,k) => { if (!r.clients.size && Date.now()-r.seen>86400000) rooms.delete(k); }), 3600000).unref();
 server.listen(process.env.PORT || 3000, () => console.log('Draft running on port', server.address().port));

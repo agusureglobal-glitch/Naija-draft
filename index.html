@@ -89,9 +89,13 @@ function draw() {
     : !state.ready ? 'Waiting for your friend. Tap "Invite friend".'
     : !state.you ? 'Watching: '+name[state.turn]+' to move'
     : state.turn===state.you ? (state.moves.some(m => m.taken.length) ? 'You must capture! Tap your seed, then each green square' : 'Your turn ('+name[state.you]+')') : "Friend's turn";
+  const end = state.winner==='draw' ? 'Draw' : name[state.winner]+' wins!';
+  if (state.winner && state.next) $('status').textContent = end+' Next game starts in a few seconds.';
+  else if (!state.you && state.line) $('status').textContent = (state.winner ? end : 'Watching: '+name[state.turn]+' to move')+'. You are number '+state.line+' in line.';
+  else if (state.you && !state.winner && state.waiting) $('status').textContent += ' ('+state.waiting+' waiting)';
   $('share').hidden = false;
   $('resign').hidden = !state.you || !state.ready || !!state.winner;
-  $('again').hidden = !state.you || !state.winner;
+  $('again').hidden = !state.you || !state.winner || state.next;
 }
 draw();
 if (room) post('/join').then(j => { if (j.error) return;
