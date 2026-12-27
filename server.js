@@ -28,7 +28,8 @@ function settle(room) {
 
 function view(room, token) {
   const you = room.seats.w===token ? 'w' : room.seats.b===token ? 'b' : null;
-  return {line:(room.queue||[]).indexOf(token)+1, waiting:(room.queue||[]).filter(t => online(room,t)).length, next:!!room.timer, chat:room.chat||[], board:room.board, turn:room.turn, winner:room.winner, last:room.last, you,
+  const them = you && room.seats[you==='w' ? 'b' : 'w'];
+  return {voice: you ? {me:room.voice?.[token]||null, them:room.voice?.[them]||null} : null, line:(room.queue||[]).indexOf(token)+1, waiting:(room.queue||[]).filter(t => online(room,t)).length, next:!!room.timer, chat:room.chat||[], board:room.board, turn:room.turn, winner:room.winner, last:room.last, you,
     ready: !!(room.seats.w && room.seats.b),
     moves: you===room.turn && !room.winner && room.seats.b ? G.legalMoves(room.board, room.turn) : []};
 }
@@ -41,6 +42,12 @@ function act(room, token, a) {
   if (a.type==='chat') {
     const text = String(a.text||'').trim().slice(0,200);
     if (text) room.chat = [...(room.chat||[]), {by:you, text}].slice(-30);
+    return;
+  }
+  if (a.type==='voice') {
+    room.voice ||= {};
+    if (a.off) delete room.voice[token];
+    else room.voice[token] = {id:String(a.id).slice(0,40), peer:String(a.peer||'').slice(0,40), sdp:a.sdp ? {type:String(a.sdp.type), sdp:String(a.sdp.sdp)} : null};
     return;
   }
   if (a.type==='rematch' && room.winner) {
@@ -73,7 +80,7 @@ const server = http.createServer((req,res) => {
   }
   if (req.method!=='POST') return reply(res, 404, {error:'Not found'});
   let body = '';
-  req.on('data', d => { body += d; if (body.length>2000) req.destroy(); });
+  req.on('data', d => { body += d; if (body.length>20000) req.destroy(); });
   req.on('end', () => {
     let a; try { a = JSON.parse(body); } catch { return reply(res, 400, {error:'Bad request'}); }
     if (!a || typeof a.token!=='string' || !a.token) return reply(res, 400, {error:'Bad request'});

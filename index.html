@@ -15,6 +15,7 @@ button{font-size:16px;padding:10px 18px;margin:4px;border:0;border-radius:8px;ba
 <h1>Agu Sure Draft</h1><div id="status">Play draft with a friend anywhere.</div>
 <div id="board"></div>
 <div><button id="new">New game</button><button id="share" hidden>Invite friend</button><button id="resign" hidden>Resign</button><button id="again" hidden>Rematch</button></div>
+<div><button id="mic" hidden>🎤 Turn on voice</button><div id="voicenote"></div><audio id="sound" autoplay></audio></div>
 <div id="chat" hidden><div id="log"></div><form id="form"><input id="msg" maxlength="200" placeholder="Message your friend" autocomplete="off"><button>Send</button></form></div>
 <div id="ad">Advert space</div>
 <script>
@@ -41,6 +42,57 @@ $('form').onsubmit = async e => {
   const j = await post('/act', {type:'chat', text});
   if (j.error) $('msg').value = text;
 };
+// Voice goes directly between the two players. The server only passes the connection details.
+let mic = null, myId = '', pc = null, peerId = '';
+const note = t => $('voicenote').textContent = t;
+const sendVoice = data => post('/act', {type:'voice', ...data});
+function hangUp() { if (pc) pc.close(); pc = null; peerId = ''; $('sound').srcObject = null; }
+function stopVoice() { hangUp(); if (mic) mic.getTracks().forEach(t => t.stop()); mic = null; note(''); $('mic').textContent = '🎤 Turn on voice'; }
+$('mic').onclick = async () => {
+  if (mic) { stopVoice(); return sendVoice({off:true}); }
+  try { mic = await navigator.mediaDevices.getUserMedia({audio:true}); }
+  catch { return note('Allow the microphone, or open this link in Chrome.'); }
+  myId = Math.random().toString(36).slice(2);
+  $('mic').textContent = '🔇 Turn off voice';
+  note('Waiting for your friend to turn on voice.');
+  sendVoice({id:myId});
+};
+function newCall(id) {
+  hangUp(); peerId = id;
+  const call = pc = new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+  mic.getTracks().forEach(t => call.addTrack(t, mic));
+  call.ontrack = e => { $('sound').srcObject = e.streams[0]; $('sound').play().catch(()=>{}); };
+  call.onconnectionstatechange = () => {
+    if (call!==pc) return;
+    if (call.connectionState==='connected') note('Voice connected.');
+    if (call.connectionState==='failed') note('Voice could not connect on this network. Try WhatsApp call.');
+  };
+  note('Connecting voice...');
+  return call;
+}
+async function describe(call, description) {
+  await call.setLocalDescription(description);
+  await new Promise(done => {
+    if (call.iceGatheringState==='complete') return done();
+    call.onicegatheringstatechange = () => call.iceGatheringState==='complete' && done();
+    setTimeout(done, 3000);
+  });
+  if (call===pc) sendVoice({id:myId, peer:peerId, sdp:call.localDescription});
+}
+async function voice() {
+  $('mic').hidden = !state.you || !state.ready;
+  if (!state.voice) return mic && stopVoice();
+  const {me, them} = state.voice;
+  if (!mic) return me && sendVoice({off:true});
+  if (!them) { if (pc) { hangUp(); note('Waiting for your friend to turn on voice.'); } return; }
+  const forMe = them.sdp && them.peer===myId;
+  try {
+    if (peerId!==them.id) {
+      if (state.you==='w') { const call = newCall(them.id); await describe(call, await call.createOffer()); }
+      else if (forMe && them.sdp.type==='offer') { const call = newCall(them.id); await call.setRemoteDescription(them.sdp); await describe(call, await call.createAnswer()); }
+    } else if (forMe && them.sdp.type==='answer' && pc.signalingState==='have-local-offer') await pc.setRemoteDescription(them.sdp);
+  } catch { note('Voice problem. Turn it off and on again.'); }
+}
 function connect() {
   if (stream) stream.close();
   stream = new EventSource('/events?room='+room+'&token='+token);
@@ -48,7 +100,7 @@ function connect() {
     const next = JSON.parse(e.data), same = state && JSON.stringify(state)===JSON.stringify(next);
     if (!same) {
       if (!state || state.turn!==next.turn || String(state.board)!==String(next.board)) { picked=null; steps=[]; }
-      state = next; draw(); showChat();
+      state = next; draw(); showChat(); voice();
     }
   };
   stream.onerror = () => { if (stream.readyState===2) $('status').textContent = 'This game has ended on the server. Start a new game.'; };
