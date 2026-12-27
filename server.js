@@ -9,7 +9,7 @@ function fresh(room) {
 }
 function view(room, token) {
   const you = room.seats.w===token ? 'w' : room.seats.b===token ? 'b' : null;
-  return {board:room.board, turn:room.turn, winner:room.winner, last:room.last, you,
+  return {chat:room.chat||[], board:room.board, turn:room.turn, winner:room.winner, last:room.last, you,
     ready: !!(room.seats.w && room.seats.b),
     moves: you===room.turn && !room.winner && room.seats.b ? G.legalMoves(room.board, room.turn) : []};
 }
@@ -19,6 +19,11 @@ const reply = (res, code, obj) => { res.writeHead(code, {'Content-Type':'applica
 function act(room, token, a) {
   const you = room.seats.w===token ? 'w' : room.seats.b===token ? 'b' : null;
   if (!you) return 'You are watching only';
+  if (a.type==='chat') {
+    const text = String(a.text||'').trim().slice(0,200);
+    if (text) room.chat = [...(room.chat||[]), {by:you, text}].slice(-30);
+    return;
+  }
   if (a.type==='rematch' && room.winner) { const {w,b} = room.seats; room.seats = {w:b, b:w}; fresh(room); return; }
   if (room.winner || !room.seats.b) return 'Game not active';
   if (a.type==='resign') { room.winner = you==='w' ? 'b' : 'w'; return; }
